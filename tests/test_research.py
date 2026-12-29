@@ -87,4 +87,5 @@ def test_run_research_continues_after_pause_turn():
     assert len(fc.calls) == 2
     assert fc.calls[1]["messages"][-1]["role"] == "assistant"
     assert fc.calls[0]["tools"][0]["type"].startswith("web_search")
+    assert fc.calls[0]["output_config"] == {"effort": "high"}
     assert r["usage"] == {"input_tokens": 2000, "output_tokens": 400, "searches": 6}

@@ -25,7 +25,7 @@
 | `RECIPIENT_EMAIL` | да | получатели, разделени със запетая; първият получава и писмата „не успя“ |
 | `GOOGLE_CREDENTIALS_JSON`, `SHEETS_HISTORY_ID`, `SHEETS_ARCHIVE_ID` | не | за Sheets и Drive |
 
-Variables (по желание): `ANTHROPIC_MODEL` (по подразбиране `claude-sonnet-5-5`), `MAX_SEARCHES`.
+Variables (по желание): `ANTHROPIC_MODEL` (по подразбиране `claude-sonnet-5-6`), `ANTHROPIC_EFFORT` (`low` · `medium` · `high` · `xhigh` · `max`, по подразбиране `high`), `MAX_SEARCHES`.
 
 **Пробно пускане:** Actions → TiO2 Monitor → Run workflow → `dry_run` = ✔ — прави доклада и го качва като артефакт, без имейл. С `dry_run` = ✘ праща истинския имейл.
 

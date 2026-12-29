@@ -50,6 +50,7 @@ jobs:
           ANTHROPIC_API_KEY:        ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL:          ${{ vars.ANTHROPIC_MODEL }}
           MAX_SEARCHES:             ${{ vars.MAX_SEARCHES }}
+          ANTHROPIC_EFFORT:         ${{ vars.ANTHROPIC_EFFORT }}
           GMAIL_USER:               ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD:       ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENT_EMAIL:          ${{ secrets.RECIPIENT_EMAIL }}

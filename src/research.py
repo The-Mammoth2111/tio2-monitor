@@ -19,7 +19,9 @@ import anthropic
 
 logger = logging.getLogger(__name__)
 
-MODEL = os.environ.get("ANTHROPIC_MODEL", "").strip() or "claude-sonnet-5-5"
+MODEL = os.environ.get("ANTHROPIC_MODEL", "").strip() or "claude-sonnet-5-6"
+# Колко дълбоко мисли моделът: low | medium | high | xhigh | max
+EFFORT = os.environ.get("ANTHROPIC_EFFORT", "").strip() or "high"
 MAX_SEARCHES = int(os.environ.get("MAX_SEARCHES", "") or 25)
 MAX_TOKENS = 16000
 MAX_CONTINUATIONS = 6  # pause_turn: дълги търсения се връщат на части
@@ -168,6 +170,7 @@ def _call_claude(prompt: str, client=None) -> tuple[str, dict]:
     for _ in range(MAX_CONTINUATIONS):
         resp = client.messages.create(
             model=MODEL, max_tokens=MAX_TOKENS, tools=tools, messages=messages,
+            output_config={"effort": EFFORT},
         )
         u = resp.usage
         usage["input_tokens"] += getattr(u, "input_tokens", 0) or 0
@@ -297,7 +300,7 @@ def run_research(config: dict, period: dict, client=None) -> dict:
         raise ResearchError(f"Claude API: {e}") from e
     report = parse_report(text)
     report["usage"] = usage
-    report["model"] = MODEL
+    report["model"] = f"{MODEL}, {EFFORT}"
     report["seconds"] = int((datetime.now() - started).total_seconds())
     n = sum(len(s["items"]) for s in report["sections"])
     logger.info(f"   Claude: {n} новини в {len(report['sections'])} секции, "
