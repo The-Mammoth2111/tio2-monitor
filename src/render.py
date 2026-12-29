@@ -7,6 +7,8 @@ render.py — Имейлът с доклада от Claude API.
 
 from html import escape
 
+from fx import eur_label, rates_line
+
 STARS = {5: "🔴", 4: "🟠", 3: "🟡", 2: "⚪", 1: "⚪"}
 
 WRAP = ("font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:15px;"
@@ -43,7 +45,10 @@ def render_report(report: dict, period_label: str, problems: list[str] | None = 
         for n in report["key_numbers"]:
             change = f' <span style="{MUTED}">({_e(n["change"])})</span>' if n.get("change") else ""
             name = _link(n.get("url", ""), n["name"]) if n.get("url") else _e(n["name"])
-            out.append(f'<li style="margin-bottom:4px">{name}: <b>{_e(n["value"])}</b>{change}</li>')
+            eur = eur_label(n.get("amount"), n.get("currency"), n.get("unit"), report.get("fx"),
+                            n.get("amount_max"))
+            eur_html = f' <b style="color:#065f46">{_e(eur)}</b>' if eur else ""
+            out.append(f'<li style="margin-bottom:4px">{name}: <b>{_e(n["value"])}</b>{eur_html}{change}</li>')
         out.append("</ul>")
 
     for sec in report.get("sections", []):
@@ -72,8 +77,10 @@ def render_report(report: dict, period_label: str, problems: list[str] | None = 
     if history_url:
         links.append(_link(history_url, "История (Sheets)"))
     u = report.get("usage", {})
+    fx_note = rates_line(report.get("fx"))
     footer = (f'🔴 5 · 🟠 4 · 🟡 3 — важност за Петрекс<br>'
-              f'Claude API ({_e(report.get("model", ""))}) · {u.get("searches", 0)} търсения'
+              + (f'{_e(fx_note)}<br>' if fx_note else '')
+              + f'Claude API ({_e(report.get("model", ""))}) · {u.get("searches", 0)} търсения'
               + (" · " + " · ".join(links) if links else ""))
     out.append(f'<p style="{MUTED};margin-top:24px;border-top:1px solid #e5e7eb;padding-top:10px">{footer}</p>')
     out.append("</div>")

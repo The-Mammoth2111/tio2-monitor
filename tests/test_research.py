@@ -83,9 +83,46 @@ class FakeClient:
 
 def test_run_research_continues_after_pause_turn():
     fc = FakeClient()
-    r = run_research(CONFIG, PERIOD, client=fc)
+    r = run_research(CONFIG, PERIOD, client=fc, fx=None)
     assert len(fc.calls) == 2
     assert fc.calls[1]["messages"][-1]["role"] == "assistant"
     assert fc.calls[0]["tools"][0]["type"].startswith("web_search")
     assert fc.calls[0]["output_config"] == {"effort": "high"}
     assert r["usage"] == {"input_tokens": 2000, "output_tokens": 400, "searches": 6}
+
+
+# ── Евро ─────────────────────────────────────────────────────────────
+from fx import eur_label, parse_ecb, rates_line
+
+ECB_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+<Cube><Cube time="2026-12-28"><Cube currency="USD" rate="1.0677"/><Cube currency="CNY" rate="7.132"/><Cube currency="JPY" rate="173.8"/></Cube></Cube>
+</gesmes:Envelope>"""
+FX = parse_ecb(ECB_XML)
+
+
+def test_parse_ecb_and_conversion():
+    assert FX["date"] == "2026-12-28" and FX["rates"]["CNY"] == 7.132
+    assert eur_label(11850, "CNY", "т", FX) == "≈ 1 662 €/т"
+    assert eur_label(300, "USD", "т", FX, amount_max=350) == "≈ 281–328 €/т"
+    assert eur_label(91.37, "$", "барел", FX) == "≈ 85,58 €/барел"
+    assert eur_label(500, "EUR", "т", FX) == ""          # вече в евро
+    assert eur_label(None, None, None, FX) == ""         # лихви, проценти
+    assert eur_label(100, "XYZ", "т", FX) == ""          # непозната валута
+    assert "1 € = 1,0677 USD = 7,1320 CNY" in rates_line(FX)
+
+
+def test_key_numbers_show_eur_and_prompt_has_rates():
+    d = json.loads(json.dumps(GOOD))
+    d["key_numbers"][0].update(amount=11850, currency="CNY", unit="т")
+    r = parse_report(wrap(d))
+    r["fx"] = FX
+    html = render_report(r, "p")
+    assert "≈ 1 662 €/т" in html and "Курсове ЕЦБ към 2026-12-28" in html
+    p = build_prompt(CONFIG, PERIOD, FX)
+    assert "1.0677 USD" in p and "≈ 1 661 €/т" in p
+
+
+def test_run_research_passes_fx():
+    r = run_research(CONFIG, PERIOD, client=FakeClient(), fx=FX)
+    assert r["fx"]["rates"]["USD"] == 1.0677
