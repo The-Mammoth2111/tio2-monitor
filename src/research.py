@@ -173,7 +173,7 @@ def build_prompt(config: dict, period: dict, fx: dict | None = None) -> str:
   "takeaway": "извод за Петрекс: 2–4 изречения какво да направим"
 }}
 </report>
-В key_numbers: за всяка цена попълни amount (число), amount_max (горната граница при диапазон, иначе null),
+В key_numbers НЕ пиши евро в value — кодът го добавя. За всяка цена попълни amount (число), amount_max (горната граница при диапазон, иначе null),
 currency (ISO код: USD, CNY, EUR…) и unit (т, барел, FEU, MWh…) — кодът ги превръща в евро. За лихви,
 проценти, курсове и индекси сложи amount, currency и unit = null.
 Ключовете на секциите: {', '.join(SECTION_TITLES)}. Пропусни секция без новини.
@@ -293,6 +293,9 @@ def validate_report(data: dict) -> dict:
                     row[k] = float(n[k]) if n.get(k) not in (None, "") else None
                 except (TypeError, ValueError):
                     row[k] = None
+            if row["amount"] is not None and row["currency"]:
+                # евро го добавя кодът — махаме това, което моделът е сложил сам в стойността
+                row["value"] = re.sub(r"\s*\(≈[^)]*€[^)]*\)", "", row["value"]).strip()
             numbers.append(row)
 
     report = {

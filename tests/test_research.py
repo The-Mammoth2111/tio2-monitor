@@ -122,11 +122,11 @@ def test_parse_ecb_and_conversion():
 
 def test_key_numbers_show_eur_and_prompt_has_rates():
     d = json.loads(json.dumps(GOOD))
-    d["key_numbers"][0].update(amount=11850, currency="CNY", unit="т")
+    d["key_numbers"][0].update(amount=11850, currency="CNY", unit="т", value="11 850 CNY/т (≈ 1 661 €/т)")
     r = parse_report(wrap(d))
     r["fx"] = FX
     html = render_report(r, "p")
-    assert "≈ 1 662 €/т" in html and "Курсове ЕЦБ към 2026-12-28" in html
+    assert html.count("1 66") == 1 and "≈ 1 662 €/т" in html and "Курсове ЕЦБ към 2026-12-28" in html
     p = build_prompt(CONFIG, PERIOD, FX)
     assert "1.0677 USD" in p and "≈ 1 661 €/т" in p
 
