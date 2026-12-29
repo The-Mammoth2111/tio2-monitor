@@ -146,8 +146,12 @@ def main() -> None:
 
     # 2. Пробен режим: само файл
     if dry_run:
+        html = render_report(report, period["label"])
         with open(REPORT_PATH, "w", encoding="utf-8") as f:
-            f.write(render_report(report, period["label"]))
+            f.write(html)
+        # Докладът и в лога (base64), за да се чете и без изтегляне на артефакта
+        import base64
+        print("REPORT_HTML_B64 " + base64.b64encode(html.encode("utf-8")).decode("ascii"))
         logger.info("🧪 Пробно: report.html е записан (Actions → това пускане → Artifacts). Нищо не е пратено.")
         return
 

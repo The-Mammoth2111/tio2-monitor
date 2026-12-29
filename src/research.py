@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 MODEL = os.environ.get("ANTHROPIC_MODEL", "").strip() or "claude-sonnet-5-6"
 # Колко дълбоко мисли моделът: low | medium | high | xhigh | max
 EFFORT = os.environ.get("ANTHROPIC_EFFORT", "").strip() or "high"
-MAX_SEARCHES = int(os.environ.get("MAX_SEARCHES", "") or 35)
+MAX_SEARCHES = int(os.environ.get("MAX_SEARCHES", "") or 50)
 MAX_TOKENS = 64000  # мислене + JSON; при high effort 16k не стигат
 MAX_CONTINUATIONS = 6  # pause_turn: дълги търсения се връщат на части
 
