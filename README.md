@@ -5,6 +5,36 @@
 
 ---
 
+## 🤖 Как работи (от 29.12.2026: Claude API)
+
+Всеки **понеделник ~08:47 ч.** GitHub Actions пуска `src/main.py`:
+
+1. **Claude търси новините сам в уеб** (инструментът `web_search` на Claude API) по обхвата от `config/companies.json` — до `MAX_SEARCHES` търсения (по подразбиране 25).
+2. Връща доклада като JSON; кодът (`src/research.py`) пази само новини с истински линк и позната секция.
+3. `src/render.py` прави имейл за телефон (една колона, без таблици) и го праща през Gmail.
+4. Ако има Google ключ — записва и в Sheets („История“, „Архив“) и Drive. Без него докладът е само по имейл.
+5. Ако нещо се счупи, до първия получател отива писмо „TiO₂ Monitor не успя“, а пускането е червено.
+
+### Настройка (GitHub → Settings → Secrets and variables → Actions)
+
+| Secret | Задължителен | Какво |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | да | platform.claude.com → API Keys. В Console трябва да е разрешено **Web search**. |
+| `GMAIL_USER` | да | Gmail адресът, от който се праща |
+| `GMAIL_APP_PASSWORD` | да | myaccount.google.com → Security → App passwords |
+| `RECIPIENT_EMAIL` | да | получатели, разделени със запетая; първият получава и писмата „не успя“ |
+| `GOOGLE_CREDENTIALS_JSON`, `SHEETS_HISTORY_ID`, `SHEETS_ARCHIVE_ID` | не | за Sheets и Drive |
+
+Variables (по желание): `ANTHROPIC_MODEL` (по подразбиране `claude-sonnet-5-5`), `MAX_SEARCHES`.
+
+**Пробно пускане:** Actions → TiO2 Monitor → Run workflow → `dry_run` = ✔ — прави доклада и го качва като артефакт, без имейл. С `dry_run` = ✘ праща истинския имейл.
+
+**Тестове:** `python -m pytest tests` (без мрежа и без ключове).
+
+> Старият път (`scraper.py`, `ai_summary.py`, `dedup.py`, големият шаблон в `email_report.py`) вече не се вика от `main.py`; остава за справка.
+
+---
+
 ## 📋 Какво прави
 
 Всеки **понеделник в 10:00 ч. (BG)** автоматично:

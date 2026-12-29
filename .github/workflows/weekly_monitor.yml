@@ -2,8 +2,8 @@ name: TiO2 Monitor — Седмичен доклад
 
 on:
   schedule:
-    # Всеки понеделник в 07:00 UTC (= 10:00 ч. българско лятно време)
-    - cron: '0 7 * * 1'
+    # Всеки понеделник в 06:47 UTC (= 08:47 ч. българско зимно време, 09:47 лятно)
+    - cron: '47 6 * * 1'
 
   # Ръчно стартиране от GitHub UI (Actions → TiO2 Monitor → Run workflow)
   workflow_dispatch:
@@ -13,7 +13,7 @@ on:
         required: false
         default: '7'
       dry_run:
-        description: 'Пробно пускане: без Sheets, Drive и имейл; не изисква secrets'
+        description: 'Пробно пускане: прави доклада (харчи токени), но не праща имейл и не пише в Sheets/Drive'
         type: boolean
         required: false
         default: true
@@ -40,11 +40,16 @@ jobs:
       - name: 📦 Install dependencies
         run: pip install -r requirements.txt
 
-      # 4. Стартираме монитора
+      # 4. Тестове (без мрежа и без ключове)
+      - name: ✅ Tests
+        run: python -m pytest -q tests
+
+      # 5. Стартираме монитора
       - name: 🔬 Run TiO2 Monitor
         env:
           ANTHROPIC_API_KEY:        ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL:          ${{ vars.ANTHROPIC_MODEL }}
+          MAX_SEARCHES:             ${{ vars.MAX_SEARCHES }}
           GMAIL_USER:               ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD:       ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENT_EMAIL:          ${{ secrets.RECIPIENT_EMAIL }}
@@ -56,7 +61,7 @@ jobs:
           DRY_RUN:                  ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' && '1' || '' }}
         run: python src/main.py
 
-      # 5. Пазим доклада и лога при всяко пускане (Actions → пускането → Artifacts)
+      # 6. Пазим доклада и лога при всяко пускане (Actions → пускането → Artifacts)
       - name: 📄 Upload report and log
         if: always()
         uses: actions/upload-artifact@v4

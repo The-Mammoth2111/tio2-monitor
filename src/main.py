@@ -1,235 +1,182 @@
 """
-main.py — Главен orchestrator на TiO2 Monitor.
+main.py — Седмичният TiO₂ доклад през Claude API.
 
-Изпълнява целия pipeline:
-  1. Scrape → 2. Dedup → 3. AI Summary →
-  4. Sheets (История) → 5. Drive (HTML архив) →
-  6. Sheets (Архив ред) → 7. Email
+  1. Claude търси новините в уеб (web_search) по обхвата от config/companies.json
+     и връща доклада като JSON (research.py).
+  2. Кодът проверява JSON-а и рендерира имейл за телефон (render.py).
+  3. По желание: Google Sheets (История + Архив) и Drive — само ако има
+     GOOGLE_CREDENTIALS_JSON.
+  4. Изпраща имейла през Gmail.
 
-Пробен режим (DRY_RUN=1):
-  Минава стъпки 1–3 и генерира HTML доклада, но НЕ пише в Sheets/Drive
-  и НЕ изпраща имейл. Докладът се записва в report.html (в GitHub Actions
-  се качва като артефакт). Не изисква никакви secrets — без
-  ANTHROPIC_API_KEY резюмето е резервно (без AI).
+Ако докладът не може да се направи, до първия получател отива кратко
+писмо „не успя“ и пускането в GitHub излиза червено.
+
+Пробен режим (DRY_RUN=1): прави доклада (трябва ANTHROPIC_API_KEY), записва
+report.html и не праща нищо и не пише никъде.
 """
 
-import os
-import sys
 import json
 import logging
+import os
+import sys
 from datetime import datetime, timedelta
 
-# Добавяме src/ в path
 sys.path.insert(0, os.path.dirname(__file__))
 
-from scraper import scrape_all, get_capacity_balance, load_config
-from dedup import deduplicate
-from ai_summary import generate_summary
-from email_report import build_html_email, report_stats
+from email_report import parse_recipients, report_stats, send_email
+from render import render_failure, render_report
+from research import ResearchError, report_to_articles, run_research
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
+CONFIG_PATH = os.path.join(ROOT, "config", "companies.json")
 LOG_PATH = os.path.join(ROOT, "tio2_monitor.log")
 REPORT_PATH = os.path.join(ROOT, "report.html")
 
-# ─── Logging (конзола + файл, който workflow-ът качва при грешка) ───
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler(LOG_PATH, encoding="utf-8"),
-    ],
+    handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(LOG_PATH, encoding="utf-8")],
 )
 logger = logging.getLogger(__name__)
 
-
-# Какво е всяка настройка и къде се взима — показва се, ако липсва.
-ENV_HELP = {
-    "ANTHROPIC_API_KEY": "API ключ от console.anthropic.com → API Keys (за AI резюмето)",
-    "GMAIL_USER": "Gmail адресът, от който се изпраща докладът",
-    "GMAIL_APP_PASSWORD": "App Password: myaccount.google.com → Security → App passwords (изисква 2-стъпкова проверка)",
-    "RECIPIENT_EMAIL": "Получатели, разделени със запетая (напр. a@petrex.bg, b@petrex.bg)",
-    "GOOGLE_CREDENTIALS_JSON": "Целият JSON на Google service account (Cloud Console → IAM → Service Accounts → Keys)",
-    "SHEETS_HISTORY_ID": "ID на Sheet-а „История“ (частта от URL-а между /d/ и /edit)",
-    "SHEETS_ARCHIVE_ID": "ID на Sheet-а „Архив“ (частта от URL-а между /d/ и /edit)",
+REQUIRED = {
+    "ANTHROPIC_API_KEY": "API ключ от platform.claude.com → API Keys",
+    "GMAIL_USER": "Gmail адресът, от който се праща докладът",
+    "GMAIL_APP_PASSWORD": "App Password: myaccount.google.com → Security → App passwords",
+    "RECIPIENT_EMAIL": "Получатели, разделени със запетая",
 }
+GOOGLE = ("GOOGLE_CREDENTIALS_JSON", "SHEETS_HISTORY_ID", "SHEETS_ARCHIVE_ID")
+
+MONTHS = ["яну", "фев", "мар", "апр", "май", "юни", "юли", "авг", "сеп", "окт", "ное", "дек"]
+
+
+def env(name: str) -> str:
+    return os.environ.get(name, "").strip()
 
 
 def is_dry_run() -> bool:
-    return os.environ.get("DRY_RUN", "").strip().lower() in ("1", "true", "yes", "да")
-
-
-def check_env_vars(dry_run: bool) -> None:
-    """Проверява настройките и обяснява ясно какво липсва."""
-    missing = [v for v in ENV_HELP if not os.environ.get(v, "").strip()]
-    if dry_run:
-        if missing:
-            logger.info("🧪 ПРОБЕН РЕЖИМ — не са нужни secrets. Липсващи (игнорират се): "
-                        + ", ".join(missing))
-        if "ANTHROPIC_API_KEY" in missing:
-            logger.warning("⚠️  Без ANTHROPIC_API_KEY резюмето ще е резервно (без AI анализ).")
-        return
-    if missing:
-        logger.error("❌ Липсват настройки (GitHub → Settings → Secrets and variables → Actions):")
-        for v in missing:
-            logger.error(f"   • {v}: {ENV_HELP[v]}")
-        logger.error("   Съвет: пусни workflow-а ръчно с dry_run = true, за да тестваш без secrets.")
-        sys.exit(1)
-    # Ранна проверка на JSON-а — иначе грешката излиза чак на стъпка 4
-    try:
-        json.loads(os.environ["GOOGLE_CREDENTIALS_JSON"])
-    except json.JSONDecodeError as e:
-        logger.error(f"❌ GOOGLE_CREDENTIALS_JSON не е валиден JSON ({e}). "
-                     "Копирай целия файл, включително { и }.")
-        sys.exit(1)
-    logger.info("✅ Всички настройки са налични")
+    return env("DRY_RUN").lower() in ("1", "true", "yes", "да")
 
 
 def build_period(days_back: int = 7) -> dict:
-    """
-    Връща периода в няколко формата:
-      label     = "14 Jul – 20 Jul 2026"  (за имейла)
-      file      = "14-20 Jul 2026"        (за името в Drive)
-      start/end = "2026-07-14" / "2026-07-20" (за Архива)
-    """
     end = datetime.now()
     start = end - timedelta(days=days_back)
+    def d(x):
+        return f"{x.day} {MONTHS[x.month - 1]}"
     return {
-        "label": f"{start.strftime('%d %b')} – {end.strftime('%d %b %Y')}",
-        "file": f"{start.strftime('%d')}-{end.strftime('%d %b %Y')}",
+        "label": f"{d(start)} – {d(end)} {end.year}",
+        "file": f"{start:%d.%m}–{end:%d.%m.%Y}",
         "start": start.strftime("%Y-%m-%d"),
         "end": end.strftime("%Y-%m-%d"),
     }
 
 
+def check_env(dry_run: bool) -> None:
+    need = ["ANTHROPIC_API_KEY"] if dry_run else list(REQUIRED)
+    missing = [v for v in need if not env(v)]
+    if missing:
+        logger.error("❌ Липсват настройки (GitHub → Settings → Secrets and variables → Actions):")
+        for v in missing:
+            logger.error(f"   • {v}: {REQUIRED[v]}")
+        sys.exit(1)
+    if not dry_run and not all(env(v) for v in GOOGLE):
+        logger.info("ℹ️  Няма Google настройки — пропускам Sheets и Drive, докладът е само по имейл.")
+
+
+def save_to_google(report: dict, articles: list[dict], config: dict, period: dict,
+                   html: str) -> tuple[str, list[str]]:
+    """История + Drive + Архив. Връща линка в Drive и списък с проблеми."""
+    problems, drive_url = [], ""
+    try:
+        json.loads(env("GOOGLE_CREDENTIALS_JSON"))
+    except json.JSONDecodeError:
+        return "", ["Google: GOOGLE_CREDENTIALS_JSON не е валиден JSON — нищо не е записано в Sheets/Drive"]
+
+    from drive import upload_html_report
+    from sheets import append_archive_row, append_articles
+
+    history_id = env("SHEETS_HISTORY_ID")
+    history_url = f"https://docs.google.com/spreadsheets/d/{history_id}/edit"
+    try:
+        append_articles(articles, history_id)
+    except Exception as e:
+        problems.append(f"Sheets „История“: {e}")
+    try:
+        drive_url = upload_html_report(html, f"TiO2 Доклад — {period['file']}.html")
+    except Exception as e:
+        problems.append(f"Drive: {e}")
+    try:
+        summary = {"executive_summary": report.get("summary", ""),
+                   "key_trends": [report["headline"]] if report.get("headline") else []}
+        append_archive_row(summary, report_stats(articles, config), period, drive_url,
+                           history_url, env("SHEETS_ARCHIVE_ID"))
+    except Exception as e:
+        problems.append(f"Sheets „Архив“: {e}")
+    return drive_url, problems
+
+
 def main() -> None:
     dry_run = is_dry_run()
-    logger.info("=" * 60)
-    logger.info("🔬 TiO2 MONITOR СТАРТИРА" + ("  [ПРОБЕН РЕЖИМ]" if dry_run else ""))
-    logger.info("=" * 60)
+    logger.info("🔬 TiO2 MONITOR (Claude API)" + ("  [ПРОБЕН РЕЖИМ]" if dry_run else ""))
+    check_env(dry_run)
 
-    # 0. Проверка на настройките
-    check_env_vars(dry_run)
-
-    DAYS_BACK = int(os.environ.get("DAYS_BACK", "7") or 7)
-    period = build_period(DAYS_BACK)
+    period = build_period(int(env("DAYS_BACK") or 7))
     logger.info(f"📅 Период: {period['label']}")
+    with open(CONFIG_PATH, encoding="utf-8") as f:
+        config = json.load(f)
+    recipients = env("RECIPIENT_EMAIL")
 
-    config = load_config()
-    history_id = os.environ.get("SHEETS_HISTORY_ID", "")
-    archive_id = os.environ.get("SHEETS_ARCHIVE_ID", "")
-    history_url = f"https://docs.google.com/spreadsheets/d/{history_id}/edit" if history_id else ""
-
-    # ── СТЪПКА 1: Scraping ──────────────────
-    logger.info("\n📡 СТЪПКА 1: Събиране на новини...")
+    # 1. Claude търси и пише доклада
+    logger.info("🤖 Claude търси новините…")
     try:
-        raw_articles = scrape_all(days_back=DAYS_BACK)
-        logger.info(f"   Намерени: {len(raw_articles)} статии")
-    except Exception as e:
-        logger.exception(f"❌ Scraping грешка: {e}")
-        raw_articles = []
-    if not raw_articles:
-        logger.warning("⚠️  Не са намерени новини. Докладът ще е празен.")
+        report = run_research(config, period)
+    except ResearchError as e:
+        logger.error(f"❌ Докладът не е направен: {e}")
+        if not dry_run:
+            first = parse_recipients(recipients)[:1]
+            try:
+                send_email(render_failure(period["label"], str(e)),
+                           f"⚠️ TiO₂ Monitor не успя — {period['label']}", ", ".join(first))
+            except Exception as mail_err:
+                logger.error(f"   и писмото „не успя“ не тръгна: {mail_err}")
+        sys.exit(1)
 
-    # ── СТЪПКА 2: Дедупликация ──────────────
-    logger.info("\n🧹 СТЪПКА 2: Дедупликация...")
-    articles = deduplicate(raw_articles)
-    logger.info(f"   Оставащи: {len(articles)} статии")
+    articles = report_to_articles(report)
 
-    # ── СТЪПКА 3: AI Резюме ─────────────────
-    logger.info("\n🤖 СТЪПКА 3: AI резюме (Claude)...")
-    summary_data = generate_summary(articles, period["label"])
-    enriched_articles = summary_data.get("articles_with_importance", articles)
-    stats = report_stats(enriched_articles, config)
-    logger.info(f"   Компании: {stats['companies']} · Регулаторни: {stats['regulatory']} · "
-                f"Финансови: {stats['financial']}")
-
-    # ── СТЪПКА 4: HTML доклад ───────────────
-    logger.info("\n📄 СТЪПКА 4: Генериране на HTML доклад...")
-    capacity_data = get_capacity_balance(config)
-    html_content = build_html_email(
-        articles=enriched_articles,
-        summary_data=summary_data,
-        period_str=period["label"],
-        sheets_url=history_url,
-        capacity_data=capacity_data,
-        alloc_data=config.get("acid_allocation"),
-        oprate_data=config.get("operating_rates"),
-        margin_data=config.get("margin_tracker"),
-        export_data=config.get("export_restrictions"),
-        outage_data=config.get("unplanned_outages"),
-        markets_data=config.get("addressable_markets"),
-        config=config,
-    )
-    with open(REPORT_PATH, "w", encoding="utf-8") as f:
-        f.write(html_content)
-    logger.info(f"   Записан: report.html ({len(html_content.encode()):,} байта)")
-
+    # 2. Пробен режим: само файл
     if dry_run:
-        logger.info("\n🧪 ПРОБЕН РЕЖИМ: пропускам Sheets, Drive и имейла.")
-        logger.info("   Докладът е в report.html (в GitHub: Actions → това пускане → Artifacts).")
-        logger.info("✅ TiO2 MONITOR ЗАВЪРШИ (пробно)")
+        with open(REPORT_PATH, "w", encoding="utf-8") as f:
+            f.write(render_report(report, period["label"]))
+        logger.info("🧪 Пробно: report.html е записан (Actions → това пускане → Artifacts). Нищо не е пратено.")
         return
 
-    # Модулите с Google/Gmail се зареждат само в истинско пускане
-    from sheets import append_articles, append_archive_row
-    from drive import upload_html_report
-    from email_report import send_email
+    # 3. Google (по желание)
+    drive_url, problems, history_url = "", [], ""
+    if all(env(v) for v in GOOGLE):
+        logger.info("📊 Google Sheets и Drive…")
+        drive_url, problems = save_to_google(report, articles, config, period,
+                                             render_report(report, period["label"]))
+        history_url = f"https://docs.google.com/spreadsheets/d/{env('SHEETS_HISTORY_ID')}/edit"
+        for p in problems:
+            logger.error(f"❌ {p}")
 
-    errors = []
-
-    # ── СТЪПКА 5: Sheets — История ──────────
-    logger.info("\n📊 СТЪПКА 5: Запис в Google Sheets (История)...")
+    # 4. Имейл
+    html = render_report(report, period["label"], problems, drive_url, history_url)
+    with open(REPORT_PATH, "w", encoding="utf-8") as f:
+        f.write(html)
+    headline = report.get("headline", "")
+    subject = f"🔬 TiO₂ Monitor — {period['label']}" + (f" | {headline[:100]}" if headline else "")
+    logger.info("📧 Изпращам имейла…")
     try:
-        append_articles(enriched_articles, history_id)
+        send_email(html, subject, recipients)
     except Exception as e:
-        logger.error(f"❌ Sheets История грешка: {e}")
-        errors.append("Sheets История")
+        logger.error(f"❌ Имейлът не тръгна: {e}")
+        sys.exit(1)
 
-    # ── СТЪПКА 6: Drive ─────────────────────
-    logger.info("\n📁 СТЪПКА 6: Качване в Google Drive...")
-    drive_url = ""
-    try:
-        drive_url = upload_html_report(html_content, f"TiO2 Доклад — {period['file']}.html")
-    except Exception as e:
-        logger.error(f"❌ Drive грешка: {e}")
-        errors.append("Drive")
-
-    # ── СТЪПКА 7: Sheets — Архив ────────────
-    logger.info("\n📊 СТЪПКА 7: Запис в Google Sheets (Архив)...")
-    try:
-        append_archive_row(
-            summary_data=summary_data,
-            stats=stats,
-            period=period,
-            drive_url=drive_url,
-            sheets_history_url=history_url,
-            archive_sheet_id=archive_id,
-        )
-    except Exception as e:
-        logger.error(f"❌ Sheets Архив грешка: {e}")
-        errors.append("Sheets Архив")
-
-    # ── СТЪПКА 8: Имейл ─────────────────────
-    logger.info("\n📧 СТЪПКА 8: Изпращане на имейл...")
-    recipients = os.environ["RECIPIENT_EMAIL"]
-    subject = f"🔬 TiO₂ Monitor — Седмичен доклад | {period['label']}"
-    try:
-        send_email(html_content, subject, recipients)
-    except Exception as e:
-        logger.error(f"❌ Email грешка: {e}")
-        errors.append("Имейл")
-
-    # ── ФИНАЛ ───────────────────────────────
-    logger.info("\n" + "=" * 60)
-    logger.info(f"   Статии: {len(enriched_articles)} · Drive: {drive_url or 'N/A'}")
-    if errors:
-        logger.error(f"❌ ЗАВЪРШИ С ГРЕШКИ в: {', '.join(errors)}")
-        logger.info("=" * 60)
-        sys.exit(1)  # пускането в GitHub излиза червено, за да се види
-    logger.info("✅ TiO2 MONITOR ЗАВЪРШИ УСПЕШНО")
-    logger.info("=" * 60)
+    logger.info(f"✅ Готово: {len(articles)} новини, {report['usage']['searches']} търсения")
+    if problems:
+        sys.exit(1)  # имейлът е пратен, но нещо в Google не е записано — да се види в GitHub
 
 
 if __name__ == "__main__":
