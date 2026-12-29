@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 MODEL = os.environ.get("ANTHROPIC_MODEL", "").strip() or "claude-sonnet-5-6"
 # Колко дълбоко мисли моделът: low | medium | high | xhigh | max
 EFFORT = os.environ.get("ANTHROPIC_EFFORT", "").strip() or "high"
-MAX_SEARCHES = int(os.environ.get("MAX_SEARCHES", "") or 25)
-MAX_TOKENS = 16000
+MAX_SEARCHES = int(os.environ.get("MAX_SEARCHES", "") or 35)
+MAX_TOKENS = 64000  # мислене + JSON; при high effort 16k не стигат
 MAX_CONTINUATIONS = 6  # pause_turn: дълги търсения се връщат на части
 
 # Секциите в доклада — в този ред (приоритет 1 → 7).
@@ -109,6 +109,9 @@ def build_prompt(config: dict, period: dict, fx: dict | None = None) -> str:
                                 ("USD", "CNY", "GBP", "JPY", "PLN", "INR", "CZK", "RON", "TRY", "AUD", "BRL", "KRW")))
     else:
         fx_block = "КУРСОВЕ: намери с web_search референтния курс на ЕЦБ за EUR/USD и EUR/CNY и ги ползвай."
+    indicator_names = [i.get("name") for k in ("commodities", "energy_indicators", "currency_pairs",
+                                               "macro_indicators", "logistics_indicators")
+                       for i in config.get(k, []) if isinstance(i, dict) and i.get("name")]
     markets = config.get("addressable_markets", {})
     markets_note = _insight(markets) if markets else ""
 
@@ -136,6 +139,10 @@ def build_prompt(config: dict, period: dict, fx: dict | None = None) -> str:
 Всяка цена в друга валута в summary, detail и takeaway пиши с еквивалента в евро в скоби веднага след нея,
 по курсовете по-горе и със същата мерна единица: „11 850 CNY/т (≈ 1 661 €/т)“, „+150 USD/т (≈ +140 €/т)“.
 Цени, които вече са в евро, остави както са. Лихви, проценти и индекси не се превръщат.
+
+ЗАДЪЛЖИТЕЛНИ КЛЮЧОВИ ЧИСЛА (последната стойност + промяна; първо тях, после новините):
+{'; '.join(indicator_names)}; цена на рутил TiO₂ в Китай.
+Пести търсенията: едно търсене често дава няколко числа. Ако някое не намериш, кажи го в summary.
 
 ФОРМАТ НА ОТГОВОРА:
 След като приключиш с търсенето, върни САМО един JSON обект между <report> и </report>, без друг текст след него:
@@ -187,10 +194,12 @@ def _call_claude(prompt: str, client=None) -> tuple[str, dict]:
     assistant_so_far: list = []
 
     for _ in range(MAX_CONTINUATIONS):
-        resp = client.messages.create(
+        # Поточно: при голям max_tokens API-то иска stream, иначе отказва дългите заявки.
+        with client.messages.stream(
             model=MODEL, max_tokens=MAX_TOKENS, tools=tools, messages=messages,
             output_config={"effort": EFFORT},
-        )
+        ) as stream:
+            resp = stream.get_final_message()
         u = resp.usage
         usage["input_tokens"] += getattr(u, "input_tokens", 0) or 0
         usage["output_tokens"] += getattr(u, "output_tokens", 0) or 0

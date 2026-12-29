@@ -73,6 +73,14 @@ class FakeClient:
         self.calls = []
         self.messages = self
 
+    def stream(self, **kw):
+        resp = self.create(**kw)
+        class _S:
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def get_final_message(s): return resp
+        return _S()
+
     def create(self, **kw):
         self.calls.append(kw)
         usage = NS(input_tokens=1000, output_tokens=200, server_tool_use=NS(web_search_requests=3))
