@@ -92,5 +92,6 @@ def rates_line(fx: dict | None) -> str:
     if not fx:
         return ""
     r = fx["rates"]
-    parts = [f"{r[c]:.4f} {c}".replace(".", ",") for c in ("USD", "CNY", "GBP", "JPY", "PLN") if c in r]
+    parts = [(f"{r[c]:.4f}" if r[c] < 10 else f"{r[c]:.2f}").replace(".", ",") + f" {c}"
+             for c in ("USD", "CNY", "GBP", "JPY", "PLN") if c in r]
     return f"Курсове ЕЦБ към {fx['date']}: 1 € = " + " = ".join(parts)
